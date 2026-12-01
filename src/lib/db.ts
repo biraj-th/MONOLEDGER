@@ -1,12 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Pool as PgPool } from "pg";
+import type { Pool as PgPool, PoolClient } from "pg";
 
-export interface DbClient {
-  dialect: "postgres" | "sqlite";
+export interface DbOperations {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
   execute(sql: string, params?: unknown[]): Promise<void>;
+}
+
+export interface DbClient extends DbOperations {
+  dialect: "postgres" | "sqlite";
+  transaction<T>(
+    operation: (transaction: DbOperations) => Promise<T>
+  ): Promise<T>;
 }
 
 const SCHEMA_STATEMENTS = [
@@ -104,6 +110,39 @@ interface SqliteDatabaseLike {
   };
 }
 
+function createPostgresOperations(executor: PgPool | PoolClient): DbOperations {
+  return {
+    async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+      const res = await executor.query(toPgPlaceholders(sql), params);
+      return res.rows as T[];
+    },
+    async get<T>(sql: string, params: unknown[] = []): Promise<T | null> {
+      const res = await executor.query(toPgPlaceholders(sql), params);
+      return (res.rows[0] as T | undefined) ?? null;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<void> {
+      await executor.query(toPgPlaceholders(sql), params);
+    },
+  };
+}
+
+function createSqliteOperations(db: SqliteDatabaseLike): DbOperations {
+  return {
+    async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+      const stmt = db.prepare(sql);
+      return stmt.all(...(params as never[])) as T[];
+    },
+    async get<T>(sql: string, params: unknown[] = []): Promise<T | null> {
+      const stmt = db.prepare(sql);
+      return (stmt.get(...(params as never[])) as T | undefined) ?? null;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<void> {
+      const stmt = db.prepare(sql);
+      stmt.run(...(params as never[]));
+    },
+  };
+}
+
 declare global {
   var __monoledgerDbClient: DbClient | undefined;
   var __monoledgerDbInitPromise: Promise<DbClient> | undefined;
@@ -128,18 +167,32 @@ async function createClient(): Promise<DbClient> {
       await pool.query(stmt);
     }
 
+    const operations = createPostgresOperations(pool);
     return {
       dialect: "postgres",
-      async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
-        const res = await pool.query(toPgPlaceholders(sql), params);
-        return res.rows as T[];
-      },
-      async get<T>(sql: string, params: unknown[] = []): Promise<T | null> {
-        const res = await pool.query(toPgPlaceholders(sql), params);
-        return (res.rows[0] as T | undefined) ?? null;
-      },
-      async execute(sql: string, params: unknown[] = []): Promise<void> {
-        await pool.query(toPgPlaceholders(sql), params);
+      ...operations,
+      async transaction<T>(
+        operation: (transaction: DbOperations) => Promise<T>
+      ): Promise<T> {
+        const connection = await pool.connect();
+        try {
+          await connection.query("BEGIN");
+          const result = await operation(createPostgresOperations(connection));
+          await connection.query("COMMIT");
+          return result;
+        } catch (error) {
+          try {
+            await connection.query("ROLLBACK");
+          } catch (rollbackError) {
+            console.error(
+              "Failed to roll back PostgreSQL transaction:",
+              rollbackError
+            );
+          }
+          throw error;
+        } finally {
+          connection.release();
+        }
       },
     };
   }
@@ -171,19 +224,29 @@ async function createClient(): Promise<DbClient> {
     db.exec(stmt);
   }
 
+  const operations = createSqliteOperations(db);
   return {
     dialect: "sqlite",
-    async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
-      const stmt = db.prepare(sql);
-      return stmt.all(...(params as never[])) as T[];
-    },
-    async get<T>(sql: string, params: unknown[] = []): Promise<T | null> {
-      const stmt = db.prepare(sql);
-      return ((stmt.get(...(params as never[])) as T | undefined) ?? null);
-    },
-    async execute(sql: string, params: unknown[] = []): Promise<void> {
-      const stmt = db.prepare(sql);
-      stmt.run(...(params as never[]));
+    ...operations,
+    async transaction<T>(
+      operation: (transaction: DbOperations) => Promise<T>
+    ): Promise<T> {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await operation(operations);
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch (rollbackError) {
+          console.error(
+            "Failed to roll back SQLite transaction:",
+            rollbackError
+          );
+        }
+        throw error;
+      }
     },
   };
 }

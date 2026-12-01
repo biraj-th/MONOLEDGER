@@ -1,5 +1,10 @@
 export type WorkspaceMode = "Personal" | "Professional" | "Organization";
-export type CurrencyCode = "USD" | "EUR" | "NPR" | "GBP";
+export const CURRENCY_CODES = ["USD", "EUR", "NPR", "GBP"] as const;
+export type CurrencyCode = (typeof CURRENCY_CODES)[number];
+
+export function isCurrencyCode(value: unknown): value is CurrencyCode {
+  return CURRENCY_CODES.some((currency) => currency === value);
+}
 export type ExpenseStatus = "Approved" | "Pending" | "Rejected";
 export type BillingCycle = "Monthly" | "Annual" | "Quarterly";
 export type SubscriptionStatus = "Active" | "Paused";

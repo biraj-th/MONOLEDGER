@@ -3,7 +3,10 @@ import {
   createWorkspace,
   listWorkspaces,
   updateWorkspace,
+  WorkspaceCurrencyConflictError,
 } from "@/lib/repositories";
+import { ExchangeRateError } from "@/lib/exchange-rate";
+import { isCurrencyCode } from "@/lib/types";
 import type { CurrencyCode, WorkspaceMode } from "@/lib/types";
 
 export async function GET() {
@@ -29,6 +32,12 @@ export async function POST(req: NextRequest) {
     if (!body.name?.trim() || !body.mode) {
       return NextResponse.json(
         { error: "Workspace name and mode are required" },
+        { status: 400 }
+      );
+    }
+    if (body.currency !== undefined && !isCurrencyCode(body.currency)) {
+      return NextResponse.json(
+        { error: "Unsupported currency" },
         { status: 400 }
       );
     }
@@ -62,6 +71,12 @@ export async function PATCH(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (body.currency !== undefined && !isCurrencyCode(body.currency)) {
+      return NextResponse.json(
+        { error: "Unsupported currency" },
+        { status: 400 }
+      );
+    }
     const workspace = await updateWorkspace(body.id, body);
     if (!workspace) {
       return NextResponse.json(
@@ -72,6 +87,17 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ workspace });
   } catch (err) {
     console.error("PATCH /api/workspaces error:", err);
+    if (err instanceof ExchangeRateError) {
+      return NextResponse.json({ error: err.message }, { status: 502 });
+    }
+    if (err instanceof WorkspaceCurrencyConflictError) {
+      return NextResponse.json(
+        {
+          error: "Workspace currency changed during save. Reload and try again.",
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { error: "Failed to update workspace" },
       { status: 500 }

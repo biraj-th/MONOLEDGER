@@ -14,6 +14,8 @@ Fintrack is built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailw
 - Expense tracking with categories, statuses, receipts, and notes
 - Monthly budgets and category spending summaries
 - Subscription tracking and renewal schedules
+- Workspace currency conversion for saved expenses, subscriptions, budgets,
+  and client rates
 - Client and project billing information for freelance work
 - Role-based team management for organizations
 - Manager approval workflow and policy checks
@@ -41,6 +43,14 @@ Supported roles:
 - **Admin** — full workspace administration
 - **Manager** — approval and operational management
 - **Member** — expense entry and team participation
+
+## Currency Conversion
+
+Changing a workspace's base currency converts its saved expenses, subscriptions,
+category budgets, and client hourly rates atomically. Conversions use the latest
+published rates from [Exchange Rate API](https://www.exchangerate-api.com), which
+updates daily. If a valid rate cannot be retrieved, the currency change is not
+applied.
 
 ## Tech Stack
 

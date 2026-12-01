@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { getDb } from "./db";
+import { getExchangeRate } from "./exchange-rate";
 import type {
   BillingCycle,
   Category,
@@ -45,6 +46,13 @@ function mapWorkspace(row: WorkspaceRow): Workspace {
     storageContainer: row.storage_container,
     createdAt: row.created_at,
   };
+}
+
+export class WorkspaceCurrencyConflictError extends Error {
+  constructor() {
+    super("Workspace currency changed while settings were being saved.");
+    this.name = "WorkspaceCurrencyConflictError";
+  }
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {
@@ -123,18 +131,63 @@ export async function updateWorkspace(
   const existing = await getWorkspace(id);
   if (!existing) return null;
 
-  await db.execute(
-    `UPDATE workspaces
+  const currency = patch.currency ?? existing.currency;
+  const updateWorkspaceSql = `UPDATE workspaces
      SET name = ?, currency = ?, storage_provider = ?, storage_container = ?
-     WHERE id = ?`,
-    [
-      patch.name ?? existing.name,
-      patch.currency ?? existing.currency,
-      patch.storageProvider ?? existing.storageProvider,
-      patch.storageContainer ?? existing.storageContainer,
-      id,
-    ]
-  );
+     WHERE id = ?`;
+  const updateWorkspaceParams = [
+    patch.name ?? existing.name,
+    currency,
+    patch.storageProvider ?? existing.storageProvider,
+    patch.storageContainer ?? existing.storageContainer,
+    id,
+  ];
+
+  if (currency === existing.currency) {
+    await db.execute(updateWorkspaceSql, updateWorkspaceParams);
+    return getWorkspace(id);
+  }
+
+  const exchangeRate = await getExchangeRate(existing.currency, currency);
+  const converted = await db.transaction(async (transaction) => {
+    const current = await transaction.get<{ currency: CurrencyCode }>(
+      "SELECT currency FROM workspaces WHERE id = ?",
+      [id]
+    );
+    if (!current) return false;
+    if (current.currency !== existing.currency) {
+      throw new WorkspaceCurrencyConflictError();
+    }
+
+    await transaction.execute(
+      `UPDATE expenses
+       SET amount = ROUND(amount * ? * 100) / 100
+       WHERE workspace_id = ?`,
+      [exchangeRate, id]
+    );
+    await transaction.execute(
+      `UPDATE subscriptions
+       SET amount = ROUND(amount * ? * 100) / 100
+       WHERE workspace_id = ?`,
+      [exchangeRate, id]
+    );
+    await transaction.execute(
+      `UPDATE categories
+       SET budget_limit = ROUND(budget_limit * ? * 100) / 100
+       WHERE workspace_id = ?`,
+      [exchangeRate, id]
+    );
+    await transaction.execute(
+      `UPDATE clients
+       SET hourly_rate = ROUND(hourly_rate * ? * 100) / 100
+       WHERE workspace_id = ?`,
+      [exchangeRate, id]
+    );
+    await transaction.execute(updateWorkspaceSql, updateWorkspaceParams);
+    return true;
+  });
+
+  if (!converted) return null;
   return getWorkspace(id);
 }
 

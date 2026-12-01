@@ -22,6 +22,7 @@ export default function SettingsPage() {
   const [storageContainer, setStorageContainer] = useState("monoledger-receipts");
   const [savingWs, setSavingWs] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const [newCatName, setNewCatName] = useState("");
   const [newCatLimit, setNewCatLimit] = useState("500");
@@ -58,6 +59,7 @@ export default function SettingsPage() {
     if (!activeWorkspace) return;
     setSavingWs(true);
     setSavedBanner(false);
+    setSaveError("");
     try {
       const res = await fetch("/api/workspaces", {
         method: "PATCH",
@@ -70,12 +72,26 @@ export default function SettingsPage() {
           storageContainer: storageContainer.trim(),
         }),
       });
-      if (res.ok) {
-        await reloadWorkspaces();
-        triggerRefresh();
-        setSavedBanner(true);
-        setTimeout(() => setSavedBanner(false), 2500);
+      if (!res.ok) {
+        const body: unknown = await res.json();
+        const errorMessage =
+          typeof body === "object" &&
+          body !== null &&
+          "error" in body &&
+          typeof body.error === "string"
+            ? body.error
+            : "Failed to save workspace settings.";
+        setSaveError(errorMessage);
+        return;
       }
+      await reloadWorkspaces();
+      triggerRefresh();
+      setSavedBanner(true);
+      setTimeout(() => setSavedBanner(false), 2500);
+    } catch {
+      setSaveError(
+        "Could not save settings. Check your connection and try again."
+      );
     } finally {
       setSavingWs(false);
     }
@@ -128,7 +144,8 @@ export default function SettingsPage() {
                   General & Currency
                 </h2>
                 <p className="text-xs text-[#A1A1AA]">
-                  Changes propagate immediately across all charts and tables
+                  Changing currency converts saved expenses, subscriptions,
+                  budgets, and hourly rates at the latest published rate.
                 </p>
               </div>
               {savedBanner && (
@@ -138,6 +155,11 @@ export default function SettingsPage() {
                 </span>
               )}
             </div>
+            {saveError && (
+              <p role="alert" className="text-xs text-red-400">
+                {saveError}
+              </p>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -167,6 +189,14 @@ export default function SettingsPage() {
                   <option value="NPR">NPR (Rs.) — Nepalese Rupee</option>
                   <option value="GBP">GBP (£) — British Pound</option>
                 </select>
+                <a
+                  href="https://www.exchangerate-api.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-block text-[10px] text-[#A1A1AA] underline underline-offset-2"
+                >
+                  Rates by Exchange Rate API
+                </a>
               </div>
             </div>
 
